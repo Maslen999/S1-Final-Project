@@ -2,142 +2,153 @@ from gpiozero import RGBLED, Button
 from signal import pause
 from colorzero import Color
 from time import sleep
-import tm1637, time, random
+import tm1637, time, random, threading
 
 led = RGBLED(red=21, green=20, blue=16)
 button = Button(18, bounce_time=0.05)
 display = tm1637.TM1637(clk=26, dio=19)
+display.brightness(7)
 
 is_spinning = False
+
+def render_slots(locked_digits, active_digit=None):
+    slots = [str(d) for d in locked_digits]
+    if active_digit is not None and len(slots) < 4:
+        slots.append(str(active_digit))
+    while len(slots) < 4:
+        slots.append(str(0))
+    display.show("".join(slots[:4]))
+
+def spin_animation(final_digits):
+    for locked_count in range(4):
+        for _ in range(10):
+            shown = [
+                str(final_digits[v]) if v < locked_count else str(random.randint(0, 9))
+                for v in range(4)
+            ]
+            display.show("".join(shown))
+            sleep(0.05)
+
+    final_str = "".join(str(a) for a in final_digits)
+    display.show(final_str)
+
+    if len(set(final_digits)) == 1:
+        print("JACKPOT!")
+        print()
+        update_color()
 
 def gamble():
     global is_spinning
     if is_spinning:
         return
-
     is_spinning = True
     try:
-        final_digits = [random.randint(0, 9) for u in range(4)]
-        for locked_count in range(4):
-            for u in range(10):
-                shown = []
-                for v in range(4):
-                    if v < locked_count:
-                        shown.append(str(final_digits[v]))
-                    else:
-                        shown.append(str(random.randint(0, 9)))
-                display.show("".join(shown))
-                sleep(0.05)
-
-        final_str = "".join(str(a) for a in final_digits)
-        display.show(final_str)
-
-        if len(set(final_digits)) == 1:
-            print("")
-            print("JACKPOT!")
-            update_color()
+        final_digits = [random.randint(0, 9) for _ in range(4)]
+        spin_animation(final_digits)
     finally:
-        sleep(.2)
+        sleep(0.2)
         is_spinning = False
 
 def rigged():
-    button.when_pressed = None
+    global b
+    global is_spinning
+    if is_spinning:
+        return
+    is_spinning = True
     try:
-        win_probability = 0.33
-
+        win_probability = int(b)/100
         if random.random() < win_probability:
             x = random.randint(0, 9)
             final_digits = [x, x, x, x]
         else:
-            final_digits = [random.randint(0, 9) for u in range(4)]
+            final_digits = [random.randint(0, 9) for _ in range(4)]
+        spin_animation(final_digits)
+    finally:
+        sleep(0.2)
+        is_spinning = False
 
-        for locked_count in range(4):
-            for u in range(10):
-                shown = []
-                for v in range(4):
-                    if v < locked_count:
-                        shown.append(str(final_digits[v]))
-                    else:
-                        shown.append(str(random.randint(0, 9)))
-                display.show("".join(shown))
-                sleep(0.05)
+skill_state = {
+    "locked": [],
+    "current": 0,
+    "active": False,
+    "pause_until": 0.0
+}
 
-        final_str = "".join(str(a) for a in final_digits)
+def _run_skill_loop():
+    try:
+        render_slots(skill_state["locked"], skill_state["current"])
+        last_step = time.monotonic()
+        step_delay = random.uniform(0.07, 0.15)
+
+        while skill_state["active"]:
+            now = time.monotonic()
+
+            if now < skill_state["pause_until"]:
+                last_step = now
+                time.sleep(0.01)
+                continue
+
+            if now - last_step >= step_delay:
+                skill_state["current"] = (skill_state["current"] + 1) % 10
+                last_step = now
+                step_delay = random.uniform(0.07, 0.15)
+                render_slots(skill_state["locked"], skill_state["current"])
+
+            time.sleep(0.01)
+
+        final_str = "".join(str(d) for d in skill_state["locked"])
         display.show(final_str)
 
-        if len(set(final_digits)) == 1:
-            print("")
+        if len(set(skill_state["locked"])) == 1:
             print("JACKPOT!")
             update_color()
+
     finally:
-        sleep(.2)
-        button.when_pressed = rigged
-
-dimport random
-import time
-from gpiozero import Button
-from signal import pause
-
-button = Button(17, bounce_time=0.15)
-final_digits = []
+        sleep(0.2)
+        button.when_pressed = skill
 
 
-def wait_for_press_while_cycling(locked_digits, step_delay=0.1, poll_interval=0.02):
-    """Cycle the next digit (0-9) every step_delay seconds until button is pressed."""
-    current_digit = 0
-    last_step = time.monotonic()
+def lock_digit():
+    if not skill_state["active"]:
+        return
 
-    while True:
-        now = time.monotonic()
-        if now - last_step >= step_delay:
-            current_digit = (current_digit + 1) % 10
-            last_step = now
+    skill_state["locked"].append(skill_state["current"])
 
-            preview = [str(d) for d in locked_digits] + [str(current_digit)]
-            while len(preview) < 4:
-                preview.append(str(random.randint(0, 9)))
-            display.show("".join(preview))
-
-        if button.is_pressed:
-            # Wait for release so holding the button doesn't immediately lock the next digit
-            button.wait_for_release()
-            return current_digit
-
-        time.sleep(poll_interval)
+    if len(skill_state["locked"]) >= 4:
+        skill_state["active"] = False
+        render_slots(skill_state["locked"])
+    else:
+        skill_state["current"] = 0
+        skill_state["pause_until"] = time.monotonic() + random.uniform(0.15, 0.45)
+        render_slots(skill_state["locked"], skill_state["current"])
 
 
 def skill():
-    final_digits.clear()
+    if skill_state["active"]:
+        return
 
-    for _ in range(4):
-        chosen = wait_for_press_while_cycling(final_digits, step_delay=0.1)
-        final_digits.append(chosen)
-        display.show("".join(str(d) for d in final_digits).ljust(4, "-"))
+    skill_state["locked"] = []
+    skill_state["current"] = 0
+    skill_state["pause_until"] = 0.0
+    skill_state["active"] = True
+    button.when_pressed = lock_digit
 
-    final_str = "".join(str(d) for d in final_digits)
-    display.show(final_str)
+    threading.Thread(target=_run_skill_loop, daemon=True).start()
 
-    if len(set(final_digits)) == 1:
-        print("")
-        print("JACKPOT!")
-        update_color()
-
-def update_color():
-    cycles = 3
-    steps_per_cycle = 200
-    delay = 0.02
-
-    for _ in range(cycles):
-        for step in range(steps_per_cycle):
-            hue = step / steps_per_cycle
-            led.color = Color.from_hsv(hue, 1.0, 1.0).rgb
-            sleep(delay)
-    led.off()
+def update_color(cycles=3, steps_per_cycle=200, delay=0.02):
+    try:
+        for _ in range(cycles):
+            for step in range(steps_per_cycle):
+                hue = step / steps_per_cycle
+                led.color = Color.from_hsv(hue, 1.0, 1.0).rgb
+                sleep(delay)
+    finally:
+        led.off()
 
 def do_print():
     print("button pressed registered")
 
-a = input("Gamble. Rigged or Skill? ")
+a = input("Gamble, Rigged, or Skill? ")
 a = a.lower().strip(",.!? ")
 while True:
     if a == "gamble" or a == "1":
@@ -146,9 +157,21 @@ while True:
         button.when_pressed = gamble
         break
     elif a == "rigged" or a == "2":
-        print("")
-        print("Rigged program active")
-        button.when_pressed = rigged
+        b = input("What % chance of winning do you want? ")
+        b = b.lower().strip(",.!? ")
+        while True:
+            if b.isdigit():
+                if 0 <= int(b) <= 100:
+                    print("")
+                    print("Rigged program active")
+                    button.when_pressed = rigged
+                    break
+                else:
+                    b = input("Out of range. Please enter a number between 0 and 100. ")
+                    continue
+            else:
+                b = input("Invalid input. Please enter a number between 0 and 100. ")
+                continue
         break
     elif a == "skill" or a == "3":
         print("")
@@ -161,8 +184,9 @@ while True:
 
 try:
     print("")
-    print("Press the button to spin")
+    print("Press the button to start")
     print("Press ctrl + c to stop")
+    print("")
     pause()
 
 except KeyboardInterrupt:
